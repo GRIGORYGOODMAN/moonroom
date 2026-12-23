@@ -1,0 +1,11 @@
+node_modules/
+dist/
+site.txt
+*.log
+*.mp4
+*.mkv
+*.ass
+*.ssa
+*.avi
+*.webm
+*.env

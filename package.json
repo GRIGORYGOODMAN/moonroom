@@ -1,0 +1,25 @@
+{
+  "name": "moonroom",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "start": "node server.mjs",
+    "build": "node build.mjs",
+    "test": "node --test test/*.test.mjs",
+    "test:browser": "node test/browser.mjs"
+  },
+  "dependencies": {
+    "@fontsource-variable/manrope": "5.3.2",
+    "cloudflared": "0.9.0",
+    "peerjs": "1.5.5"
+  },
+  "optionalDependencies": {
+    "@cherrystudio/ffmpeg-win32-x64": "8.1.3-2"
+  },
+  "devDependencies": {
+    "peer": "1.0.2",
+    "playwright": "1.66.1"
+  }
+}

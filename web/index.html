@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#0e0e17">
+  <title>Лунный зал · Кино на двоих</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="./style.css">
+  <script defer src="./peerjs.min.js"></script>
+  <script defer src="./night.js"></script>
+  <script defer src="./app.js"></script>
+</head>
+<body>
+  <svg aria-hidden="true" style="display:none" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="people" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2 20v-1a6 5 0 0 1 6-5h2a6 5 0 0 1 6 5v1m0-16a4 4 0 0 1 0 8m2 3q4 1 4 5"/></symbol>
+    <symbol id="folder" viewBox="0 0 24 24"><path d="M3 19V6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v2M3 19l2-7q.25-1 1.5-1H22l-2 8q-.3 1-2 1H5q-2 0-2-1Z"/></symbol>
+    <symbol id="triangle" viewBox="0 0 24 24"><path d="M6 4Q6 2 8 3L21 11Q22 12 21 13L8 21Q6 22 6 20Z" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="pause" viewBox="0 0 24 24"><path d="M8 5v14m8-14v14" stroke-width="4.5"/></symbol>
+    <symbol id="sound" viewBox="0 0 24 24"><path d="M3 9h4l5-5v16l-5-5H3zm13-1a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14"/></symbol>
+    <symbol id="silent" viewBox="0 0 24 24"><path d="M3 9h4l5-5v16l-5-5H3zm13 1 5 5m0-5-5 5"/></symbol>
+    <symbol id="expand" viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5M4 15v5h5m6 0h5v-5"/></symbol>
+    <symbol id="wave" viewBox="0 0 24 24"><path d="M3 10v4m4-8v12m5-15v18m5-14v10m4-7v4"/></symbol>
+    <symbol id="cc" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="M6 11h2m4 0h6M6 15h6m4 0h2"/></symbol>
+    <symbol id="link" viewBox="0 0 24 24"><path d="M10 14a5 5 0 0 0 7 0l4-4a5 5 0 0 0-7-7l-2 2M14 10a5 5 0 0 0-7 0l-4 4a5 5 0 0 0 7 7l2-2"/></symbol>
+    <symbol id="down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="3"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v1"/></symbol>
+    <symbol id="help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><path d="M9.5 9a2.6 2.6 0 1 1 4.2 2c-1 .7-1.7 1-1.7 2.4m0 3.2v.1"/></symbol>
+    <symbol id="plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></symbol>
+  </svg>
+  <main>
+    <header>
+      <div class="brand">
+        <svg viewBox="0 0 40 40" fill="currentColor" stroke="none" aria-hidden="true"><path d="M22 2A18 18 0 1 0 38 25 16 16 0 0 1 22 2" stroke="none" fill="currentColor"/><path d="M30 2q1 7 7 7-6 1-7 7-1-6-7-7 6 0 7-7" fill="#ffdda5" stroke="none"/><path d="m14 15 10 6-10 6Z" fill="#11101c" stroke="none"/></svg>
+        Лунный зал
+      </div>
+      <span class="presence"><svg><use href="#people"/></svg><span id="count">1 из 2</span></span>
+      <button id="helpBtn" class="icon" aria-label="Как смотреть вместе" title="Как смотреть вместе"><svg><use href="#help"/></svg></button>
+    </header>
+    <section id="stage" aria-label="Кинозал">
+      <canvas id="sky" width="640" height="320" aria-hidden="true"></canvas>
+      <video playsinline disablepictureinpicture></video>
+      <div id="intro">
+        <h1>Кино на двоих</h1>
+        <p id="lead">Выберите фильм на компьютере и отправьте<br class="wide"> ссылку для совместного просмотра.</p>
+        <button id="open" class="btn"><svg><use href="#folder"/></svg><span>Выбрать видео</span></button>
+        <a id="download" class="btn" hidden>Скачать для Windows</a>
+      </div>
+      <div id="notice" role="status" hidden></div>
+      <div id="controls">
+        <input aria-label="Перемотка" type="range" id="seek" value="0" min="0" max="1" step="0.1" disabled>
+        <div class="row">
+          <button class="icon" id="play" aria-label="Воспроизвести" disabled><svg><use href="#triangle"/></svg></button>
+          <button class="icon" id="mute" aria-label="Выключить звук"><svg><use href="#sound"/></svg></button>
+          <input aria-label="Громкость" type="range" id="volume" min="0" max="1" step="0.01" value="0.8">
+          <div class="time"><span id="time">00:00</span><span class="divider">/</span><span id="total">00:00</span></div>
+          <button class="icon" id="full" aria-label="На весь экран"><svg><use href="#expand"/></svg></button>
+        </div>
+      </div>
+    </section>
+    <div id="fileBar" hidden>
+      <strong id="filename"></strong>
+      <button id="change" class="text-btn host">Сменить видео</button>
+    </div>
+    <div class="toolbar host">
+      <label class="track">
+        <svg><use href="#wave"/></svg>
+        <select id="audio" aria-label="Звуковая дорожка" disabled><option>Аудиодорожка</option></select>
+        <svg class="down"><use href="#down"/></svg>
+      </label>
+      <label class="track">
+        <svg><use href="#cc"/></svg>
+        <select id="subs" aria-label="Субтитры" disabled><option>Субтитры</option></select>
+        <svg class="down"><use href="#down"/></svg>
+      </label>
+      <button class="text-btn" id="add" title="Выбрать отдельный файл субтитров" disabled><svg><use href="#plus"/></svg>Файл ASS</button>
+      <button id="invite" class="btn secondary"><svg><use href="#link"/></svg>Пригласить</button>
+    </div>
+    <footer><svg><use href="#lock"/></svg>Видео передаётся напрямую между вами</footer>
+    <dialog id="modal">
+      <form method="dialog"><button class="icon close" aria-label="Закрыть">×</button></form>
+      <h2 id="modalTitle"></h2>
+      <div id="instructions">
+        <p class="host">Откройте MP4 или MKV. Выберите озвучку и встроенные субтитры или добавьте отдельный файл ASS.</p>
+        <p class="host">Нажмите «Пригласить». Отправьте ссылку только одному человеку. Пока вы смотрите, оставьте вкладку и окно запуска открытыми.</p>
+        <p>Пауза и перемотка общие, громкость у каждого своя. Пробел — пауза, стрелки ← и → — 10 секунд, F — полный экран.</p>
+        <p>Для прямой связи нужен WebRTC. Если подключение не проходит, попробуйте другую сеть и Chrome или Edge на компьютере.</p>
+      </div>
+      <div id="share" hidden>
+        <p id="status" role="status"></p>
+        <div id="linkBox" hidden>
+          <input id="address" readonly aria-label="Ссылка на просмотр">
+          <button class="btn" id="copy"><svg><use href="#link"/></svg><span>Копировать ссылку</span></button>
+        </div>
+      </div>
+    </dialog>
+  </main>
+</body>
+</html>

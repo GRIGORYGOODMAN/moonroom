@@ -6,8 +6,8 @@ const seek = $('#seek')
 const modal = $('#modal')
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 const clamp = (x, max) => Math.max(0, Math.min(x, max))
-const mime = audio => `video/mp4; codecs="avc1.4D401F${audio ? ',mp4a.40.2' : ''}"`
-const supported = window.MediaSource?.isTypeSupported(mime(true))
+const mime = (profile, audio) => `video/mp4; codecs="avc1.${profile}${audio ? ',mp4a.40.2' : ''}"`
+const supported = window.MediaSource?.isTypeSupported(mime('4D401F', true))
 let movie, current, peer, link, secret, chooserBusy = false
 let wanted = false, running = false, dragging = false, behind = true
 let toast, idle, guestReady = false, invitation, pendingJoin, lastPacket
@@ -65,27 +65,22 @@ function reset({ start, duration, audio, id, title }) {
   setPlayback(false)
   const media = new MediaSource()
   const stream = current = {
-    media, id, start, duration, chunks: [], url: URL.createObjectURL(media), ready: false
+    media, id, start, duration, audio, chunks: [], url: URL.createObjectURL(media), ready: false
   }
   video.src = stream.url
   video.playbackRate = 1
   stage.classList.add('loaded')
   $('#fileBar').hidden = false
   $('#filename').textContent = title
+  video.onloadedmetadata = () => {
+    $('#filename').textContent = `${video.videoWidth}×${video.videoHeight} · ${title}`
+  }
   $('#total').textContent = time(duration)
   $('#time').textContent = time(start)
   seek.max = duration
   seek.disabled = $('#play').disabled = false
   message('Подготовка видео…', 0)
-  media.addEventListener('sourceopen', () => {
-    if (current !== stream || stream.buffer) return
-    try {
-      stream.buffer = media.addSourceBuffer(mime(audio))
-      stream.buffer.onupdateend = append
-      stream.buffer.onerror = fail
-      append()
-    } catch { fail() }
-  })
+  media.addEventListener('sourceopen', append, { once: true })
   return stream
 }
 
@@ -100,13 +95,39 @@ function fail() {
     : 'Ошибка воспроизведения. Переподключитесь или попросите сменить дорожку.', 0)
 }
 
+// Read the actual H.264 profile, compatibility flags and level from FFmpeg's
+// MP4 initialization segment. The avcC record can span multiple RTC packets.
+function streamProfile(s) {
+  const header = new Uint8Array(4096)
+  let length = 0
+  for (const chunk of s.chunks) {
+    const bytes = new Uint8Array(chunk.buffer ?? chunk, chunk.byteOffset ?? 0,
+      Math.min(chunk.byteLength, header.length - length))
+    header.set(bytes, length)
+    length += bytes.length
+    if (length === header.length) break
+  }
+  const i = String.fromCharCode(...header.subarray(0, length)).indexOf('avcC\x01')
+  if (i >= 0 && i + 8 <= length) {
+    return Array.from(header.subarray(i + 5, i + 8), b => b.toString(16).padStart(2, '0')).join('')
+  }
+  if (length === header.length || s.done) throw Error('Missing avcC')
+}
+
 function append() {
   const s = current
-  if (!s?.buffer || s.failed || s.buffer.updating || s.media.readyState !== 'open') return
+  if (!s || s.failed || s.buffer?.updating || s.media.readyState !== 'open') return
   try {
+    if (!s.buffer) {
+      const profile = streamProfile(s)
+      if (!profile) return
+      s.buffer = s.media.addSourceBuffer(mime(profile, s.audio))
+      s.buffer.onupdateend = append
+      s.buffer.onerror = fail
+    }
     const ranges = s.buffer.buffered
-    if (ranges.length && video.currentTime - ranges.start(0) > 30) {
-      s.buffer.remove(0, video.currentTime - 12)
+    if (ranges.length && video.currentTime - ranges.start(0) > 8) {
+      s.buffer.remove(0, video.currentTime - 3)
     } else if (s.chunks.length) {
       s.buffer.appendBuffer(s.chunks.shift())
     } else if (s.done) s.media.endOfStream()
@@ -136,8 +157,8 @@ async function startStream(at = 0) {
     const reader = response.body.getReader()
     while (current === s && !s.failed) {
       // Stop reading FFmpeg while paused or while the network is catching up.
-      if (ahead() > 12 || s.chunks.length > 30 || link?.dataChannel?.bufferedAmount > 384 * 1024) {
-        await sleep(45)
+      if (ahead() > 6 || (s.buffer && s.chunks.length > 30) || link?.dataChannel?.bufferedAmount > 512 * 1024) {
+        await sleep(15)
         continue
       }
       const { value, done } = await reader.read()

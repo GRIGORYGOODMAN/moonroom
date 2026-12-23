@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ffmpeg } from '../media.mjs'
 
-export function fixture() {
+export function fixture(size = '640x360') {
   const dir = mkdtempSync(join(tmpdir(), 'moon-'))
   const mp4 = join(dir, 'test.mp4')
   const mkv = join(dir, "Кино [1], it's.mkv")
@@ -21,8 +21,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 Dialogue: 0,0:00:06.00,0:00:19.00,Default,,0,0,0,,Привет из зала!
 `)
   const run = args => execFileSync(ffmpeg, ['-loglevel', 'error', ...args])
-  run(['-f', 'lavfi', '-i', 'color=black:s=640x360:r=24:d=20',
-    '-f', 'lavfi', '-i', 'sine=frequency=440:duration=20', '-c:v', 'libx264', '-c:a', 'aac', mp4])
+  run(['-f', 'lavfi', '-i', `color=black:s=${size}:r=24:d=20`,
+    '-f', 'lavfi', '-i', 'sine=frequency=440:duration=20', '-c:v', 'libx264', '-preset', 'ultrafast', '-c:a', 'aac', mp4])
   run(['-i', mp4, '-i', sub, '-map', '0:v', '-map', '0:a', '-map', '0:a', '-map', '1:s', '-c', 'copy', mkv])
   return { mkv, mp4, sub, cleanup: () => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }) }
 }

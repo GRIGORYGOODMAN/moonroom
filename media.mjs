@@ -8,6 +8,7 @@ const binary = name => process.platform === 'win32'
   ? fileURLToPath(new URL(`node_modules/@cherrystudio/ffmpeg-win32-x64/${name}.exe`, import.meta.url))
   : name
 export const ffmpeg = binary('ffmpeg')
+export const ffprobe = binary('ffprobe')
 
 // The path never comes from HTTP. Only the person at this computer can select a file.
 export async function chooseFile(subtitles) {
@@ -27,7 +28,7 @@ export async function chooseFile(subtitles) {
 }
 
 export async function inspect(file) {
-  const { stdout } = await run(binary('ffprobe'), [
+  const { stdout } = await run(ffprobe, [
     '-v', 'error', '-protocol_whitelist', 'file', '-show_entries',
     'format=duration:stream=codec_type,codec_name:stream_tags=title,language:stream_disposition=attached_pic',
     '-of', 'json', file
@@ -69,14 +70,14 @@ export function transcode({ file, info, external }, { start, audio, sub }) {
       `subtitles=filename=${subtitleName(subtitles)}:si=${embedded?.index ?? 0}`,
       `setpts=PTS-${start}/TB`)
   }
-  filters.push('scale=w=min(1280\\,iw):h=min(720\\,ih):force_original_aspect_ratio=decrease:force_divisible_by=2')
+  // H.264 4:2:0 needs even dimensions. Pad an odd edge instead of scaling the frame.
+  filters.push('pad=ceil(iw/2)*2:ceil(ih/2)*2')
   return spawn(ffmpeg, [
     '-hide_banner', '-nostdin', '-loglevel', 'error', '-ss', String(start), '-protocol_whitelist', 'file',
     '-i', file, '-map', '0:V:0', ...(withAudio ? ['-map', `0:a:${audio}`] : []),
     '-map_metadata', '-1', '-map_chapters', '-1', '-vf', filters.join(','),
-    '-c:v', 'libx264', '-profile:v', 'main', '-level:v', '3.1', '-pix_fmt', 'yuv420p',
-    '-preset', 'veryfast', '-tune', 'zerolatency', '-crf', '21', '-maxrate', '3200k',
-    '-bufsize', '4800k', '-fpsmax', '30', '-g', '30',
+    '-c:v', 'libx264', '-profile:v', 'main', '-pix_fmt', 'yuv420p', '-fps_mode', 'passthrough',
+    '-preset', 'veryfast', '-tune', 'zerolatency', '-crf', '21', '-g', '30',
     '-c:a', 'aac', '-ac', '2', '-ar', '48000', '-b:a', '160k',
     '-movflags', 'frag_keyframe+empty_moov+default_base_moof', '-frag_duration', '500000',
     '-f', 'mp4', 'pipe:1'

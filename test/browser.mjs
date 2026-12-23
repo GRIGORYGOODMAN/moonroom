@@ -4,7 +4,8 @@ import assert from 'node:assert/strict'
 import { fixture } from './fixture.mjs'
 import { launch } from '../server.mjs'
 
-const files = fixture()
+const size = process.env.VIDEO_SIZE || '1920x1080'
+const files = fixture(size)
 const server = await launch({ local: true, pick: subs => subs ? files.sub : files.mkv })
 const signal = process.env.PUBLIC_SIGNAL ? null :
   await new Promise(resolve => PeerServer({ host: '127.0.0.1', port: 0 }, resolve))
@@ -36,6 +37,9 @@ try {
   const guest = await page(process.env.GUEST_PAGE ? process.env.GUEST_PAGE + invite.hash : invite.href)
   await guest.click('#open')
   await guest.waitForFunction(() => document.querySelector('video').readyState >= 2)
+  for (const p of [host, guest]) {
+    assert.equal(await p.locator('video').evaluate(v => `${v.videoWidth}x${v.videoHeight}`), size)
+  }
   await host.click('#play')
   await guest.waitForFunction(() => document.querySelector('video').currentTime > 1)
   await guest.click('#play')
@@ -53,7 +57,7 @@ try {
   await guest.close()
   await host.waitForFunction(() => document.querySelector('#count').textContent === '1 из 2')
   assert.deepEqual(errors, [])
-  console.log('OK: host + guest, play, pause, seek, audio, external ASS, disconnect')
+  console.log(`OK: ${size} host + guest, play, pause, seek, audio, external ASS, disconnect`)
 } catch (error) {
   console.error(error)
   process.exitCode = 1

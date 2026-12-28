@@ -8,7 +8,7 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 const clamp = (x, max) => Math.max(0, Math.min(x, max))
 const mime = (profile, audio) => `video/mp4; codecs="avc1.${profile}${audio ? ',mp4a.40.2' : ''}"`
 const supported = window.MediaSource?.isTypeSupported(mime('4D401F', true))
-let movie, current, peer, link, secret, chooserBusy = false
+let movie, current, peer, link, secret, picker
 let wanted = false, running = false, dragging = false, behind = true
 let toast, idle, guestReady = false, invitation, pendingJoin, lastPacket
 const position = () => (current?.start ?? 0) + video.currentTime
@@ -26,10 +26,11 @@ function message(text, duration = 5000) {
   if (duration) toast = setTimeout(() => { $('#notice').hidden = true }, duration)
 }
 
-async function post(route) {
+async function post(route, signal) {
   const response = await fetch(route, {
-    method: 'POST', headers: { 'X-Moonroom': '1' }
+    method: 'POST', headers: { 'X-Moonroom': '1' }, signal
   })
+  if (response.status === 409) throw Error('picker-busy')
   if (!response.ok) throw Error(route)
   return response.json()
 }
@@ -247,12 +248,18 @@ function receive(packet) {
   }
 }
 
-async function choose(subtitles) {
-  if (chooserBusy) return
-  chooserBusy = true
+async function choose(subtitles, button) {
+  if (picker) return picker.abort()
+  picker = new AbortController()
+  const label = button.querySelector('span') || button
+  const original = label.textContent
+  label.textContent = 'Отменить выбор'
+  const other = subtitles ? $('#change') : $('#add')
+  other.disabled = true
   try {
-    message('Выберите файл в окне Windows…', 0)
-    const data = await post(subtitles ? '/subtitles' : '/video')
+    if (document.fullscreenElement) await document.exitFullscreen()
+    message('Выберите файл в окне «Лунный зал». Если его не видно, нажмите Alt+Tab.', 0)
+    const data = await post(subtitles ? '/subtitles' : '/video', picker.signal)
     message('')
     if (!data) return
     if (subtitles) {
@@ -269,11 +276,18 @@ async function choose(subtitles) {
     $('#audio').disabled = data.audio.length < 2
     $('#subs').replaceChildren(new Option('Без субтитров', 'off'), ...options(data.subs))
     $('#subs').selectedIndex = data.subs.length ? 1 : 0
-    $('#subs').disabled = $('#add').disabled = false
+    $('#subs').disabled = false
     startStream()
-  } catch {
-    message('Не удалось открыть файл. Проверьте формат и окно запуска.', 8000)
-  } finally { chooserBusy = false }
+  } catch (error) {
+    if (picker.signal.aborted) message('')
+    else if (error.message === 'picker-busy') message('Выбор файла уже открыт. Переключитесь на «Лунный зал» через Alt+Tab.')
+    else if (error instanceof TypeError) message('Нет связи с плеером. Запустите start.bat и используйте новую вкладку.', 10000)
+    else message('Не удалось открыть файл. Проверьте формат и окно запуска.', 8000)
+  } finally {
+    label.textContent = original
+    other.disabled = !movie
+    picker = null
+  }
 }
 
 // The room key travels in the URL fragment and is verified inside the RTC channel.
@@ -400,9 +414,9 @@ $('#copy').onclick = async () => {
 $('#address').onclick = e => e.target.select()
 $('#helpBtn').onclick = () => showDialog(false)
 $('#invite').onclick = invite
-$('#open').onclick = host ? () => choose(false) : join
-$('#change').onclick = () => choose(false)
-$('#add').onclick = () => choose(true)
+$('#open').onclick = host ? e => choose(false, e.currentTarget) : join
+$('#change').onclick = e => choose(false, e.currentTarget)
+$('#add').onclick = e => choose(true, e.currentTarget)
 $('#subs').onchange = $('#audio').onchange = () => startStream(position())
 $('#play').onclick = video.onclick = () => control('toggle')
 $('#full').onclick = () => document.fullscreenElement ? document.exitFullscreen() : stage.requestFullscreen()
@@ -472,6 +486,7 @@ if (!supported) {
   $('#lead').textContent = 'Этот браузер не поддерживает потоковое видео H.264. Откройте страницу в Chrome или Edge на компьютере.'
 }
 window.addEventListener('pagehide', () => {
+  picker?.abort()
   send('leave')
   current?.abort?.abort()
   peer?.destroy()

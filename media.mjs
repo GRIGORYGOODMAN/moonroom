@@ -11,19 +11,33 @@ export const ffmpeg = binary('ffmpeg')
 export const ffprobe = binary('ffprobe')
 
 // The path never comes from HTTP. Only the person at this computer can select a file.
-export async function chooseFile(subtitles) {
+export async function chooseFile(subtitles, signal) {
   const filter = subtitles ? 'ASS / SSA|*.ass;*.ssa' : 'Video|*.mp4;*.mkv;*.webm;*.mov;*.avi;*.m4v'
   const script = `
+    $ErrorActionPreference = 'Stop'
     Add-Type -AssemblyName System.Windows.Forms
     [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
     $form = New-Object Windows.Forms.Form
-    $form.TopMost = $true
     $dialog = New-Object Windows.Forms.OpenFileDialog
-    $dialog.Filter = '${filter}'
-    if ($dialog.ShowDialog($form) -eq 'OK') { [Console]::Write($dialog.FileName) }
-    $form.Dispose()
+    try {
+      # Show the owner first so Windows applies TopMost and creates an Alt+Tab entry.
+      $form.Text = 'Лунный зал'
+      $form.StartPosition = 'CenterScreen'
+      $form.FormBorderStyle = 'FixedToolWindow'
+      $form.ShowInTaskbar = $true
+      $form.TopMost = $true
+      $form.Show()
+      $form.Activate()
+      $dialog.Title = 'Лунный зал — ${subtitles ? 'Выбрать субтитры' : 'Выбрать видео'}'
+      $dialog.Filter = '${filter}'
+      if ($dialog.ShowDialog($form) -eq 'OK') { [Console]::Write($dialog.FileName) }
+    } finally {
+      $dialog.Dispose()
+      $form.Dispose()
+    }
   `
-  const { stdout } = await run('powershell.exe', ['-NoProfile', '-STA', '-Command', script], { windowsHide: true })
+  const { stdout } = await run('powershell.exe', ['-NoProfile', '-STA', '-Command', script],
+    { windowsHide: true, signal })
   return stdout.replace(/^\uFEFF/, '')
 }
 

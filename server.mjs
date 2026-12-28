@@ -27,7 +27,7 @@ export async function launch({ pick = chooseFile, port = 0, local = false } = {}
   // Only this independent, static server can be exposed through a tunnel.
   const guest = createServer((req, res) => page(req, res).catch(() => res.writeHead(500).end()))
   const guestUrl = await listen(guest)
-  let tunnel, publicUrl, pending, movie, encoder, choosing = false
+  let tunnel, publicUrl, pending, movie, encoder, picker
   async function publish() {
     if (local) return guestUrl
     const saved = await readFile(new URL('site.txt', import.meta.url), 'utf8')
@@ -68,20 +68,30 @@ export async function launch({ pick = chooseFile, port = 0, local = false } = {}
       return reply({ url: publicUrl })
     }
     if (req.url === '/video' || req.url === '/subtitles') {
-      if (choosing) throw Error('Уже открыто окно выбора файла.')
-      choosing = true
+      if (picker) return res.writeHead(409).end()
+      const request = picker = new AbortController()
+      const cancel = () => request.abort()
+      res.once('close', cancel)
       try {
         const sub = req.url === '/subtitles'
         if (sub && !movie) throw Error('Сначала выберите видео.')
-        const file = await pick(sub)
+        const file = await pick(sub, request.signal)
+        if (request.signal.aborted) return
         if (!file) return reply(null)
         if (sub) {
           movie.external = file
           return reply({ name: basename(file) })
         }
-        movie = { file, info: await inspect(file) }
+        const info = await inspect(file)
+        if (request.signal.aborted) return
+        movie = { file, info }
         return reply(movie.info)
-      } finally { choosing = false }
+      } catch (error) {
+        if (!request.signal.aborted) throw error
+      } finally {
+        res.off('close', cancel)
+        picker = null
+      }
     }
     if (req.url === '/stream' && movie) {
       let body = ''
@@ -114,6 +124,7 @@ export async function launch({ pick = chooseFile, port = 0, local = false } = {}
   }))
   const url = await listen(host, port)
   function close() {
+    picker?.abort()
     tunnel?.stop()
     encoder?.kill()
     for (const server of [host, guest]) {

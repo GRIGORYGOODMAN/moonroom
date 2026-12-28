@@ -43,8 +43,10 @@
       <video playsinline disablepictureinpicture></video>
       <div id="intro">
         <h1>Кино на двоих</h1>
-        <p id="lead">Выберите фильм на компьютере и отправьте<br class="wide"> ссылку для совместного просмотра.</p>
+        <p id="lead">Перетащите сюда видео и субтитры ASS<br class="wide"> или выберите фильм на компьютере.</p>
         <button id="open" class="btn"><svg><use href="#folder"/></svg><span>Выбрать видео</span></button>
+        <input hidden type="file" id="videoFile" accept=".mp4,.mkv,.webm,.mov,.avi,.m4v">
+        <input hidden type="file" id="subFile" accept=".ass,.ssa">
         <a id="download" class="btn" hidden>Скачать для Windows</a>
       </div>
       <div id="notice" role="status" hidden></div>
@@ -82,7 +84,7 @@
       <form method="dialog"><button class="icon close" aria-label="Закрыть">×</button></form>
       <h2 id="modalTitle"></h2>
       <div id="instructions">
-        <p class="host">Откройте MP4 или MKV. Выберите озвучку и встроенные субтитры или добавьте отдельный файл ASS.</p>
+        <p class="host">Откройте MP4 или MKV. Выберите озвучку и встроенные субтитры или добавьте отдельный файл ASS. Видео и ASS можно перетащить в плеер вместе.</p>
         <p class="host">Нажмите «Пригласить». Отправьте ссылку только одному человеку. Пока вы смотрите, оставьте вкладку и окно запуска открытыми.</p>
         <p>Пауза и перемотка общие, громкость у каждого своя. Пробел — пауза, стрелки ← и → — 10 секунд, F — полный экран.</p>
         <p>Для прямой связи нужен WebRTC. Если подключение не проходит, попробуйте другую сеть и Chrome или Edge на компьютере.</p>

@@ -9,8 +9,12 @@ const clamp = (x, max) => Math.max(0, Math.min(x, max))
 const mime = (profile, audio) => `video/mp4; codecs="avc1.${profile}${audio ? ',mp4a.40.2' : ''}"`
 const supported = window.MediaSource?.isTypeSupported(mime('4D401F', true))
 let movie, current, peer, link, secret, videoSource, subSource, opening = false
-let wanted = false, running = false, dragging = false, behind = true
-let toast, idle, guestReady = false, invitation, pendingJoin, lastPacket
+let wanted = false, running = false, dragging = false
+let toast, idle, guestReady = false, invitation, pendingJoin, lastPacket, measuring
+let guestAhead = 0, autoRate = 4000, lastReduction = -Infinity
+const rateChoice = $('#bitrate')
+const selectedRate = () => rateChoice.value === 'auto' ? (link ? autoRate : 0) : Number(rateChoice.value)
+const rateText = kbps => `${(kbps / 1000).toLocaleString('ru-RU', { maximumFractionDigits: 2 })} Мбит/с`
 const position = () => (current?.start ?? 0) + video.currentTime
 const time = value => {
   const secs = Math.floor(value)
@@ -58,19 +62,23 @@ function setPlayback(play) {
 
 // Use one ordered channel for resets, fragmented MP4 bytes and control messages.
 // Each new seek creates a fresh MediaSource, so old packets cannot enter its buffer.
-function reset({ start, duration, audio, id, title }) {
+function reset({ start, duration, audio, id, title, kbps = 0, recovering = false }) {
   current?.abort?.abort()
   if (current) URL.revokeObjectURL(current.url)
   guestReady = false
+  guestAhead = 0
   setPlayback(false)
   const media = new MediaSource()
   const stream = current = {
-    media, id, start, duration, audio, chunks: [], url: URL.createObjectURL(media), ready: false
+    media, id, start, duration, audio, kbps, chunks: [], url: URL.createObjectURL(media),
+    ready: false, filling: true, bytes: 0, clockOffset: Infinity, played: recovering
   }
   video.src = stream.url
   video.playbackRate = 1
   stage.classList.add('loaded')
   $('#fileBar').hidden = false
+  $('#network').hidden = false
+  $('#bufferStats').textContent = ''
   $('#filename').textContent = title
   video.onloadedmetadata = () => {
     $('#filename').textContent = `${video.videoWidth}×${video.videoHeight} · ${title}`
@@ -122,27 +130,64 @@ function append() {
       const profile = streamProfile(s)
       if (!profile) return
       s.buffer = s.media.addSourceBuffer(mime(profile, s.audio))
-      s.buffer.onupdateend = append
-      s.buffer.onerror = fail
+      s.buffer.onupdateend = () => { if (s === current) append() }
+      s.buffer.onerror = () => { if (s === current) fail() }
     }
     const ranges = s.buffer.buffered
     if (ranges.length && video.currentTime - ranges.start(0) > 8) {
       s.buffer.remove(0, video.currentTime - 3)
     } else if (s.chunks.length) {
-      s.buffer.appendBuffer(s.chunks.shift())
+      // Coalesce packets that arrived while the browser was decoding the previous batch.
+      let chunk = s.chunks.shift()
+      if (s.chunks.length && chunk.byteLength < 65536) {
+        const batch = [chunk, ...s.chunks.splice(0, 7)]
+        chunk = new Uint8Array(batch.reduce((sum, part) => sum + part.byteLength, 0))
+        let offset = 0
+        for (const part of batch) {
+          chunk.set(part instanceof Uint8Array ? part : new Uint8Array(part), offset)
+          offset += part.byteLength
+        }
+      }
+      s.buffer.appendBuffer(chunk)
     } else if (s.done) s.media.endOfStream()
   } catch { fail() }
 }
 
 function ahead() {
   const ranges = video.buffered
-  return ranges.length ? ranges.end(ranges.length - 1) - video.currentTime : 0
+  for (let i = 0; i < ranges.length; i++) {
+    if (ranges.start(i) <= video.currentTime + .08 && ranges.end(i) >= video.currentTime) {
+      return ranges.end(i) - video.currentTime
+    }
+  }
+  return 0
 }
 
-async function startStream(at = 0) {
+// Keep a long reserve for typical video, but avoid filling the browser's
+// entire MediaSource quota with high-bitrate 4K footage.
+function reserve(s) {
+  const seconds = video.currentTime + ahead()
+  return seconds < 1 ? 24 : Math.max(9, Math.min(24, 48 * 1024 * 1024 * seconds / s.bytes))
+}
+
+function drain(channel, limit) {
+  return new Promise(resolve => {
+    channel.bufferedAmountLowThreshold = limit / 2
+    function finish() {
+      clearTimeout(timer)
+      channel.removeEventListener('bufferedamountlow', finish)
+      resolve()
+    }
+    const timer = setTimeout(finish, 200)
+    channel.addEventListener('bufferedamountlow', finish, { once: true })
+    if (channel.bufferedAmount <= limit / 2) finish()
+  })
+}
+
+async function startStream(at = 0, recovering = false) {
   if (!movie) return
   const start = clamp(at, Math.max(0, movie.duration - .25))
-  const meta = { start, duration: movie.duration, id: crypto.randomUUID(),
+  const meta = { start, duration: movie.duration, id: crypto.randomUUID(), kbps: selectedRate(), recovering,
     title: movie.title, audio: !!movie.audio.length }
   const s = reset(meta)
   send('reset', meta)
@@ -151,15 +196,15 @@ async function startStream(at = 0) {
   try {
     const response = await fetch('/stream', {
       method: 'POST', signal: s.abort.signal, headers: { 'X-Moonroom': '1' },
-      body: JSON.stringify({ video: videoSource.key, external: subSource?.key,
+      body: JSON.stringify({ video: videoSource.key, external: subSource?.key, kbps: s.kbps,
         start, audio: Number($('#audio').value), sub: /^\d+$/.test(sub) ? +sub : sub })
     })
     if (!response.ok) throw Error('FFmpeg')
     const reader = response.body.getReader()
+    const limit = Math.max(32768, Math.min(512 * 1024, (s.kbps || 12000) * 22))
     while (current === s && !s.failed) {
-      // Stop reading FFmpeg while paused or while the network is catching up.
-      if (ahead() > 6 || (s.buffer && s.chunks.length > 30) || link?.dataChannel?.bufferedAmount > 512 * 1024) {
-        await sleep(15)
+      if (ahead() >= reserve(s) || (s.buffer && s.chunks.length > 30)) {
+        await sleep(60)
         continue
       }
       const { value, done } = await reader.read()
@@ -170,10 +215,20 @@ async function startStream(at = 0) {
         append()
         return
       }
+      s.bytes += value.length
       s.chunks.push(value)
       append()
-      if (link?.open) {
-        for (let i = 0; i < value.length; i += 16384) link.send(value.subarray(i, i + 16384))
+      const conn = link
+      if (conn?.open) {
+        for (let i = 0; i < value.length; i += 16384) {
+          // Check each packet, even when fetch hands us a multi-megabyte chunk.
+          while (current === s && conn.open && conn.dataChannel.bufferedAmount > limit) {
+            await drain(conn.dataChannel, limit)
+          }
+          if (current !== s) return
+          if (!conn.open) break
+          conn.send(value.subarray(i, i + 16384))
+        }
       }
     }
   } catch { if (current === s) fail() }
@@ -181,22 +236,40 @@ async function startStream(at = 0) {
 
 function sync() {
   if (!current || current.failed) return
-  const ready = video.readyState >= 2 && (ahead() > (behind ? 1.25 : .22) ||
-    current.media.readyState === 'ended')
-  behind = !ready
+  const buffered = ahead()
+  const target = !link ? 1.5 : current.played ? 8 : 4
+  const ready = video.readyState >= 2 && (current.media.readyState === 'ended' ||
+    buffered >= (current.filling ? target : .35))
+  current.filling = !ready
+  current.played ||= running && !video.paused
+  const stats = [`Буфер: ${buffered.toFixed(1)} с`]
+  if (host && link) stats.push(`У гостя: ${guestAhead.toFixed(1)} с`)
+  if (current.kbps) stats.push(`До ${rateText(current.kbps)}`)
+  $('#bufferStats').textContent = stats.join('  ·  ')
   if (ready && !current.ready) {
     message('')
     current.ready = true
   }
   if (!host) {
-    send('ready', { id: current.id, ready })
+    send('ready', { id: current.id, ready, buffered })
+    if (wanted && !ready) message(`Буферизация: ${buffered.toFixed(1)} из ${target} с`, 500)
     return
   }
   if (video.ended) wanted = false
   const play = wanted && ready && (!link || guestReady)
+  // Only react to an actual underrun after playback, never to startup or a user pause.
+  if (running && wanted && !play && link && current.played && rateChoice.value === 'auto' &&
+      autoRate > 600 && performance.now() - lastReduction > 30000) {
+    lastReduction = performance.now()
+    autoRate = Math.max(600, Math.floor(autoRate * .55 / 100) * 100)
+    startStream(position(), true)
+    message(`Снижаем битрейт до ${rateText(autoRate)}…`, 3000)
+    return
+  }
   setPlayback(play)
-  send('state', { id: current.id, play, wanted, t: video.currentTime })
-  if (wanted && !play && current.ready) message(ready ? 'Ждём второго зрителя…' : 'Буферизация…', 450)
+  send('state', { id: current.id, play, wanted, t: video.currentTime, sent: performance.now() })
+  if (wanted && !play) message(ready ? `Буфер гостя: ${guestAhead.toFixed(1)} с` :
+    `Буферизация: ${buffered.toFixed(1)} из ${target} с`, 500)
 }
 setInterval(sync, 250)
 setInterval(() => {
@@ -230,7 +303,10 @@ function receive(packet) {
   if (!m?.type) return
   if (m.type === 'leave') return link?.close()
   if (host) {
-    if (m.type === 'ready' && current?.id === m.id) guestReady = m.ready
+    if (m.type === 'ready' && current?.id === m.id) {
+      guestReady = !!m.ready
+      if (Number.isFinite(m.buffered)) guestAhead = m.buffered
+    }
     if (m.type === 'control') control(m.action, m.at)
     return
   }
@@ -239,12 +315,20 @@ function receive(packet) {
   if (m.type === 'end' && current) { current.done = true; append() }
   if (m.type === 'state' && current?.id === m.id) {
     wanted = m.wanted
-    const delta = m.t - video.currentTime
-    if (current.ready && (Math.abs(delta) > .65 || (!m.play && Math.abs(delta) > .12))) {
-      if (video.buffered.length && m.t <= video.buffered.end(video.buffered.length - 1)) video.currentTime = m.t
+    // The two clocks have different origins. Their minimum observed difference
+    // gives a baseline for estimating extra delay in the ordered data channel.
+    const offset = performance.now() - (m.sent ?? performance.now())
+    current.clockOffset = Math.min(current.clockOffset, offset)
+    const target = m.t + (m.play ? clamp((offset - current.clockOffset) / 1000, 2) : 0)
+    const delta = target - video.currentTime
+    const drift = Math.abs(delta)
+    const outOfSync = m.play ? drift > 1.5 : !m.wanted && drift > .15
+    if (current.ready && outOfSync && !video.seeking && target <= video.currentTime + ahead()) {
+      video.currentTime = target
     }
-    video.playbackRate = m.play && Math.abs(delta) > .14 ? (delta > 0 ? 1.04 : .96) : 1
-    setPlayback(m.play)
+    const rate = m.play && drift > .18 ? (delta > 0 ? 1.03 : .97) : 1
+    if (video.playbackRate !== rate) video.playbackRate = rate
+    setPlayback(m.play && !current.filling)
   }
 }
 
@@ -325,6 +409,23 @@ async function choose(files) {
   }
 }
 
+// Measure an acknowledged burst on the same connection that will carry the film.
+// Leave headroom for audio, packet overhead and changes in throughput.
+async function estimateRate(conn) {
+  const block = new Uint8Array(16384)
+  const start = performance.now()
+  let timer
+  await new Promise(resolve => {
+    timer = setTimeout(resolve, 2600)
+    conn.once('data', resolve)
+    for (let i = 0; i < 12; i++) conn.send(block)
+    conn.send('probe')
+  })
+  clearTimeout(timer)
+  const speed = 12 * block.length * 8 / Math.max(1, performance.now() - start)
+  return Math.max(600, Math.min(24000, Math.floor((speed * .72 - 200) / 100) * 100))
+}
+
 // The room key travels in the URL fragment and is verified inside the RTC channel.
 // The signalling service receives only a random peer ID.
 function connectPeer() {
@@ -332,11 +433,17 @@ function connectPeer() {
     config: { iceServers: [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }] }
   })
   p.on('connection', conn => {
-    if (!host || link) return conn.close()
+    if (!host || link || measuring) return conn.close()
     const deadline = setTimeout(() => conn.close(), 12000)
-    conn.once('data', token => {
+    conn.once('data', async token => {
       clearTimeout(deadline)
-      if (token !== secret || link) return conn.close()
+      if (token !== secret || link || measuring) return conn.close()
+      measuring = true
+      lastReduction = -Infinity
+      try {
+        autoRate = conn.metadata?.probe ? await estimateRate(conn) : 4000
+      } finally { measuring = false }
+      if (!conn.open) return
       connected(conn)
       send('joined')
       if (movie) startStream(video.ended ? 0 : position())
@@ -396,11 +503,15 @@ function join() {
   const p = peer = connectPeer()
   pendingJoin = setTimeout(joinFailed, 22000)
   p.once('open', () => {
-    const conn = p.connect(id, { serialization: 'raw', reliable: true })
+    const conn = p.connect(id, { serialization: 'raw', reliable: true, metadata: { probe: true } })
     conn.on('error', () => { if (!link && peer === p) joinFailed() })
     conn.once('open', () => conn.send(token))
-    conn.once('data', data => {
-      if (data === '{"type":"joined"}') connected(conn)
+    conn.on('data', function handshake(data) {
+      if (data === 'probe') conn.send('ack')
+      if (data === '{"type":"joined"}') {
+        conn.off('data', handshake)
+        connected(conn)
+      }
     })
   })
 }
@@ -469,7 +580,7 @@ if (host && supported) {
     choose(Array.from(e.dataTransfer.files))
   }
 } else if (!host) $('#open').onclick = join
-$('#subs').onchange = $('#audio').onchange = () => startStream(position())
+rateChoice.onchange = $('#subs').onchange = $('#audio').onchange = () => startStream(position())
 $('#play').onclick = video.onclick = () => control('toggle')
 $('#full').onclick = () => document.fullscreenElement ? document.exitFullscreen() : stage.requestFullscreen()
 $('#mute').onclick = () => {

@@ -41,10 +41,11 @@ function subtitleName(path) {
   return name.replace(/[\\':]/g, '\\$&').replace(/[\\'[\],;]/g, '\\$&')
 }
 
-export function transcode({ file, info, external }, { start, audio, sub }) {
+export function transcode({ file, info, external }, { start, audio, sub, kbps = 0 }) {
   const withAudio = info.audio.length > 0
   const embedded = info.subs.find(s => s.index === sub)
-  if (!Number.isFinite(start) || start < 0 || start >= info.duration ||
+  if (!Number.isInteger(kbps) || kbps < 0 || kbps > 50000 ||
+      !Number.isFinite(start) || start < 0 || start >= info.duration ||
       (withAudio && !info.audio.some(t => t.index === audio)) ||
       !(sub === 'off' || embedded || (sub === 'external' && external))) {
     throw Error('Проверьте выбранные дорожки и время.')
@@ -65,6 +66,7 @@ export function transcode({ file, info, external }, { start, audio, sub }) {
     '-map_metadata', '-1', '-map_chapters', '-1', '-vf', filters.join(','),
     '-c:v', 'libx264', '-profile:v', 'main', '-pix_fmt', 'yuv420p', '-fps_mode', 'passthrough',
     '-preset', 'veryfast', '-tune', 'zerolatency', '-crf', '21', '-g', '30',
+    ...(kbps ? ['-maxrate', `${kbps}k`, '-bufsize', `${kbps * 2}k`] : []),
     '-c:a', 'aac', '-ac', '2', '-ar', '48000', '-b:a', '160k',
     '-movflags', 'frag_keyframe+empty_moov+default_base_moof', '-frag_duration', '500000',
     '-f', 'mp4', 'pipe:1'

@@ -10,7 +10,8 @@
     "start": "node server.mjs",
     "build": "node build.mjs",
     "test": "node --test test/*.test.mjs",
-    "test:browser": "node test/browser.mjs"
+    "test:browser": "node test/browser.mjs",
+    "test:network": "node test/network.mjs"
   },
   "dependencies": {
     "@fontsource-variable/manrope": "5.3.2",

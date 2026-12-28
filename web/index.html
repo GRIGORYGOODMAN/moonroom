@@ -65,6 +65,20 @@
       <strong id="filename"></strong>
       <button id="change" class="text-btn host">Сменить видео</button>
     </div>
+    <div id="network" hidden>
+      <label class="host">Битрейт видео
+        <select id="bitrate">
+          <option value="auto">Авто</option>
+          <option value="800">0,8 Мбит/с</option>
+          <option value="1500">1,5 Мбит/с</option>
+          <option value="3000">3 Мбит/с</option>
+          <option value="6000">6 Мбит/с</option>
+          <option value="12000">12 Мбит/с</option>
+          <option value="0">Без лимита</option>
+        </select>
+      </label>
+      <span id="bufferStats"></span>
+    </div>
     <div class="toolbar host">
       <label class="track">
         <svg><use href="#wave"/></svg>
@@ -87,6 +101,7 @@
         <p class="host">Откройте MP4 или MKV. Выберите озвучку и встроенные субтитры или добавьте отдельный файл ASS. Видео и ASS можно перетащить в плеер вместе.</p>
         <p class="host">Нажмите «Пригласить». Отправьте ссылку только одному человеку. Пока вы смотрите, оставьте вкладку и окно запуска открытыми.</p>
         <p>Пауза и перемотка общие, громкость у каждого своя. Пробел — пауза, стрелки ← и → — 10 секунд, F — полный экран.</p>
+        <p class="host">«Авто» подбирает битрейт по скорости связи с гостем. При частых паузах попробуйте 1,5 Мбит/с. Разрешение и частота кадров сохранятся. После смены битрейта буфер заполнится заново.</p>
         <p>Для прямой связи нужен WebRTC. Если подключение не проходит, попробуйте другую сеть и Chrome или Edge на компьютере.</p>
       </div>
       <div id="share" hidden>

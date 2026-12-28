@@ -1,10 +1,11 @@
 import { createServer } from 'node:http'
 import { readFile } from 'node:fs/promises'
 import { spawn } from 'node:child_process'
-import { basename, extname } from 'node:path'
+import { extname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { assets } from './build.mjs'
-import { inspect, chooseFile, transcode } from './media.mjs'
+import { transcode } from './media.mjs'
+import { attachSources } from './sources.mjs'
 
 const types = { '.js': 'text/javascript', '.html': 'text/html', '.css': 'text/css', '.woff2': 'font/woff2' }
 const listen = (server, port = 0) => new Promise((resolve, reject) => {
@@ -23,11 +24,11 @@ async function page(req, res, host = false) {
   }).end(content)
 }
 
-export async function launch({ pick = chooseFile, port = 0, local = false } = {}) {
+export async function launch({ port = 0, local = false } = {}) {
   // Only this independent, static server can be exposed through a tunnel.
   const guest = createServer((req, res) => page(req, res).catch(() => res.writeHead(500).end()))
   const guestUrl = await listen(guest)
-  let tunnel, publicUrl, pending, movie, encoder, picker
+  let tunnel, publicUrl, pending, encoder
   async function publish() {
     if (local) return guestUrl
     const saved = await readFile(new URL('site.txt', import.meta.url), 'utf8')
@@ -56,6 +57,7 @@ export async function launch({ pick = chooseFile, port = 0, local = false } = {}
   }
   async function api(req, res) {
     if (req.headers.host !== new URL(url).host) return res.writeHead(403).end()
+    if (req.method === 'GET' && req.url.startsWith('/media/')) return sources.serve(req, res)
     if (req.method === 'GET') return page(req, res, true)
     if (req.method !== 'POST' || req.headers.origin !== url.slice(0, -1) ||
         req.headers['x-moonroom'] !== '1') return res.writeHead(403).end()
@@ -67,39 +69,14 @@ export async function launch({ pick = chooseFile, port = 0, local = false } = {}
       }
       return reply({ url: publicUrl })
     }
-    if (req.url === '/video' || req.url === '/subtitles') {
-      if (picker) return res.writeHead(409).end()
-      const request = picker = new AbortController()
-      const cancel = () => request.abort()
-      res.once('close', cancel)
-      try {
-        const sub = req.url === '/subtitles'
-        if (sub && !movie) throw Error('Сначала выберите видео.')
-        const file = await pick(sub, request.signal)
-        if (request.signal.aborted) return
-        if (!file) return reply(null)
-        if (sub) {
-          movie.external = file
-          return reply({ name: basename(file) })
-        }
-        const info = await inspect(file)
-        if (request.signal.aborted) return
-        movie = { file, info }
-        return reply(movie.info)
-      } catch (error) {
-        if (!request.signal.aborted) throw error
-      } finally {
-        res.off('close', cancel)
-        picker = null
-      }
-    }
-    if (req.url === '/stream' && movie) {
+    if (req.url === '/stream') {
       let body = ''
       for await (const chunk of req) {
         body += chunk
         if (body.length > 2048) return res.writeHead(413).end()
       }
-      const proc = transcode(movie, JSON.parse(body))
+      const options = JSON.parse(body)
+      const proc = transcode(sources.movie(options), options)
       encoder?.kill()
       encoder = proc
       res.setHeader('Content-Type', 'video/mp4')
@@ -123,8 +100,9 @@ export async function launch({ pick = chooseFile, port = 0, local = false } = {}
     else res.destroy()
   }))
   const url = await listen(host, port)
+  const sources = attachSources(host, url)
   function close() {
-    picker?.abort()
+    sources.close()
     tunnel?.stop()
     encoder?.kill()
     for (const server of [host, guest]) {

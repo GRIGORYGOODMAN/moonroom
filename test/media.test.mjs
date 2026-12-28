@@ -50,18 +50,16 @@ test('ASS is actually visible after seeking, embedded and external', async t => 
   }
 })
 
-test('guest server cannot access files or trigger the host picker', async t => {
-  let called = false
-  const server = await launch({ local: true, pick: () => { called = true } })
+test('guest server cannot access files or local API', async t => {
+  const server = await launch({ local: true })
   t.after(server.close)
-  for (const path of ['server.mjs', 'site.txt', 'package.json', 'video', 'stream', 'invite']) {
+  for (const path of ['server.mjs', 'site.txt', 'package.json', 'source', 'media/test', 'stream', 'invite']) {
     assert.equal((await fetch(server.guestUrl + path)).status, 404)
   }
   for (const base of [server.guestUrl, server.url]) {
-    const response = await fetch(base + 'video', {
+    const response = await fetch(base + 'stream', {
       method: 'POST', headers: { Origin: server.guestUrl.slice(0, -1), 'X-Moonroom': '1' }
     })
     assert.ok(response.status >= 400)
   }
-  assert.equal(called, false)
 })

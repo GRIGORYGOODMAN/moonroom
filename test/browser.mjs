@@ -3,10 +3,11 @@ import { chromium } from 'playwright'
 import assert from 'node:assert/strict'
 import { fixture } from './fixture.mjs'
 import { launch } from '../server.mjs'
+import { readFileSync } from 'node:fs'
 
 const size = process.env.VIDEO_SIZE || '1920x1080'
 const files = fixture(size)
-const server = await launch({ local: true, pick: subs => subs ? files.sub : files.mkv })
+const server = await launch({ local: true })
 const signal = process.env.PUBLIC_SIGNAL ? null :
   await new Promise(resolve => PeerServer({ host: '127.0.0.1', port: 0 }, resolve))
 const browser = await chromium.launch({ executablePath: process.env.CHROMIUM })
@@ -27,9 +28,16 @@ async function page(url) {
   }, signal.address().port)
   return p
 }
+async function select(p, button, file) {
+  const chooser = p.waitForEvent('filechooser')
+  await p.click(button)
+  await (await chooser).setFiles(file)
+}
+
 try {
   const host = await page(server.url)
-  await host.click('#open')
+  await select(host, '#open', [])
+  await select(host, '#open', files.mkv)
   await host.waitForFunction(() => document.querySelector('video').readyState >= 2)
   await host.click('#invite')
   await host.waitForSelector('#address')
@@ -49,15 +57,35 @@ try {
   await guest.keyboard.press('ArrowRight')
   await guest.waitForFunction(() => document.querySelector('#time').innerText >= '00:10' &&
     document.querySelector('video').readyState >= 2)
+  await guest.waitForFunction(() => {
+    const canvas = document.createElement('canvas')
+    const ctx = canvas.getContext('2d')
+    ctx.drawImage(document.querySelector('video'), 0, 0, canvas.width, canvas.height)
+    return ctx.getImageData(0, 0, canvas.width, canvas.height).data.some((v, i) => i % 4 === 0 && v > 150)
+  })
   await host.selectOption('#audio', '1')
-  await host.click('#add')
+  await select(host, '#add', files.sub)
   await host.waitForFunction(() => document.querySelector('#subs').value === 'external')
   await host.click('#play')
   await guest.waitForFunction(() => document.querySelector('video').currentTime > 1)
   await guest.close()
   await host.waitForFunction(() => document.querySelector('#count').textContent === '1 из 2')
+  const items = [files.mp4, files.sub].map(path => readFileSync(path).toString('base64'))
+  await host.evaluate(items => {
+    const dataTransfer = new DataTransfer()
+    items.forEach((value, i) => {
+      const bytes = Uint8Array.from(atob(value), c => c.charCodeAt(0))
+      dataTransfer.items.add(new File([bytes], i ? 'Тест.ass' : 'Кино.mp4'))
+    })
+    window.dispatchEvent(new DragEvent('drop', { dataTransfer }))
+  }, items)
+  await host.waitForFunction(() => document.querySelector('#filename').textContent.includes('Кино.mp4') &&
+    document.querySelector('video').readyState >= 2 && document.querySelector('#subs').value === 'external')
+  await select(host, '#change', files.mkv)
+  await host.waitForFunction(() => document.querySelector('#filename').textContent.includes('.mkv') &&
+    document.querySelector('video').readyState >= 2)
   assert.deepEqual(errors, [])
-  console.log(`OK: ${size} host + guest, play, pause, seek, audio, external ASS, disconnect`)
+  console.log(`OK: ${size} browser picker, host + guest, play, pause, seek, audio, external ASS, disconnect, MP4 + ASS drop`)
 } catch (error) {
   console.error(error)
   process.exitCode = 1

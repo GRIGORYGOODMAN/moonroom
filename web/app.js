@@ -8,7 +8,7 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 const clamp = (x, max) => Math.max(0, Math.min(x, max))
 const mime = (profile, audio) => `video/mp4; codecs="avc1.${profile}${audio ? ',mp4a.40.2' : ''}"`
 const supported = window.MediaSource?.isTypeSupported(mime('4D401F', true))
-let movie, current, peer, link, secret, picker
+let movie, current, peer, link, secret, videoSource, subSource, opening = false
 let wanted = false, running = false, dragging = false, behind = true
 let toast, idle, guestReady = false, invitation, pendingJoin, lastPacket
 const position = () => (current?.start ?? 0) + video.currentTime
@@ -26,11 +26,10 @@ function message(text, duration = 5000) {
   if (duration) toast = setTimeout(() => { $('#notice').hidden = true }, duration)
 }
 
-async function post(route, signal) {
+async function post(route) {
   const response = await fetch(route, {
-    method: 'POST', headers: { 'X-Moonroom': '1' }, signal
+    method: 'POST', headers: { 'X-Moonroom': '1' }
   })
-  if (response.status === 409) throw Error('picker-busy')
   if (!response.ok) throw Error(route)
   return response.json()
 }
@@ -152,7 +151,8 @@ async function startStream(at = 0) {
   try {
     const response = await fetch('/stream', {
       method: 'POST', signal: s.abort.signal, headers: { 'X-Moonroom': '1' },
-      body: JSON.stringify({ start, audio: Number($('#audio').value), sub: /^\d+$/.test(sub) ? +sub : sub })
+      body: JSON.stringify({ video: videoSource.key, external: subSource?.key,
+        start, audio: Number($('#audio').value), sub: /^\d+$/.test(sub) ? +sub : sub })
     })
     if (!response.ok) throw Error('FFmpeg')
     const reader = response.body.getReader()
@@ -248,45 +248,80 @@ function receive(packet) {
   }
 }
 
-async function choose(subtitles, button) {
-  if (picker) return picker.abort()
-  picker = new AbortController()
-  const label = button.querySelector('span') || button
-  const original = label.textContent
-  label.textContent = 'Отменить выбор'
-  const other = subtitles ? $('#change') : $('#add')
-  other.disabled = true
-  try {
-    if (document.fullscreenElement) await document.exitFullscreen()
-    message('Выберите файл в окне «Лунный зал». Если его не видно, нажмите Alt+Tab.', 0)
-    const data = await post(subtitles ? '/subtitles' : '/video', picker.signal)
-    message('')
-    if (!data) return
-    if (subtitles) {
-      $('#subs option[value="external"]')?.remove()
-      $('#subs').add(new Option(data.name, 'external'))
-      $('#subs').value = 'external'
-      startStream(position())
-      return
+// Only the host opens local files. Respond to FFmpeg's byte-range reads from
+// the original File object without copying the entire movie to disk or memory.
+function openSource(file) {
+  return new Promise((resolve, reject) => {
+    const socket = new WebSocket(`ws://${location.host}/source`)
+    const source = { socket }
+    socket.onopen = () => socket.send(JSON.stringify({ name: file.name, size: file.size }))
+    socket.onclose = e => {
+      reject(Error(e.code === 1011 ? 'format' : 'connection'))
+      if (source === videoSource || source === subSource) {
+        message('Потеряна связь с файлом. Откройте его заново.', 8000)
+      }
     }
-    wanted = false
-    movie = data
-    const options = tracks => tracks.map(t => new Option(`${t.title} · ${t.codec.toUpperCase()}`, t.index))
-    $('#audio').replaceChildren(...(data.audio.length ? options(data.audio) : [new Option('Без звука')]))
-    $('#audio').disabled = data.audio.length < 2
-    $('#subs').replaceChildren(new Option('Без субтитров', 'off'), ...options(data.subs))
-    $('#subs').selectedIndex = data.subs.length ? 1 : 0
-    $('#subs').disabled = false
-    startStream()
+    socket.onmessage = ({ data }) => {
+      const request = JSON.parse(data)
+      if (request.key) {
+        Object.assign(source, request)
+        resolve(source)
+        return
+      }
+      const header = new DataView(new ArrayBuffer(4))
+      header.setUint32(0, request.id)
+      socket.send(new Blob([header, file.slice(request.start, request.start + request.length)]))
+    }
+  })
+}
+
+async function choose(files) {
+  if (opening || !files.length) return
+  const [videoFile, extraVideo] = files.filter(f => /\.(mp4|mkv|webm|mov|avi|m4v)$/i.test(f.name))
+  const [subFile, extraSub] = files.filter(f => /\.(ass|ssa)$/i.test(f.name))
+  if (extraVideo || extraSub || files.length !== Number(!!videoFile) + Number(!!subFile)) {
+    return message('Выберите одно видео и, если нужно, один файл ASS или SSA.')
+  }
+  if (!movie && !videoFile) return message('Сначала откройте видео или перетащите его вместе с ASS.')
+  if (files.some(f => !f.size)) return message('Выбран пустой файл.')
+  opening = true
+  $('#open').disabled = $('#change').disabled = $('#add').disabled = true
+  let nextVideo, nextSub
+  try {
+    message('Открываем файл…', 0)
+    if (videoFile) nextVideo = await openSource(videoFile)
+    if (subFile) nextSub = await openSource(subFile)
+    const at = videoFile ? 0 : position()
+    if (nextVideo) {
+      wanted = false
+      videoSource?.socket.close()
+      videoSource = nextVideo
+      movie = nextVideo.info
+      const options = tracks => tracks.map(t => new Option(`${t.title} · ${t.codec.toUpperCase()}`, t.index))
+      $('#audio').replaceChildren(...(movie.audio.length ? options(movie.audio) : [new Option('Без звука')]))
+      $('#audio').disabled = movie.audio.length < 2
+      $('#subs').replaceChildren(new Option('Без субтитров', 'off'), ...options(movie.subs))
+      $('#subs').selectedIndex = movie.subs.length ? 1 : 0
+      $('#subs').disabled = false
+    }
+    subSource?.socket.close()
+    subSource = nextSub
+    if (nextSub) {
+      $('#subs option[value="external"]')?.remove()
+      $('#subs').add(new Option(subFile.name, 'external'))
+      $('#subs').value = 'external'
+    }
+    message('')
+    startStream(at)
   } catch (error) {
-    if (picker.signal.aborted) message('')
-    else if (error.message === 'picker-busy') message('Выбор файла уже открыт. Переключитесь на «Лунный зал» через Alt+Tab.')
-    else if (error instanceof TypeError) message('Нет связи с плеером. Запустите start.bat и используйте новую вкладку.', 10000)
-    else message('Не удалось открыть файл. Проверьте формат и окно запуска.', 8000)
+    nextVideo?.socket.close()
+    nextSub?.socket.close()
+    message(error.message === 'format' ? 'Не удалось прочитать видео. Проверьте формат файла.'
+      : 'Нет связи с плеером. Запустите start.bat и используйте новую вкладку.', 10000)
   } finally {
-    label.textContent = original
-    other.disabled = !movie
-    picker = null
+    opening = false
+    $('#open').disabled = $('#change').disabled = false
+    $('#add').disabled = !movie
   }
 }
 
@@ -414,9 +449,26 @@ $('#copy').onclick = async () => {
 $('#address').onclick = e => e.target.select()
 $('#helpBtn').onclick = () => showDialog(false)
 $('#invite').onclick = invite
-$('#open').onclick = host ? e => choose(false, e.currentTarget) : join
-$('#change').onclick = e => choose(false, e.currentTarget)
-$('#add').onclick = e => choose(true, e.currentTarget)
+if (host && supported) {
+  $('#open').onclick = $('#change').onclick = () => $('#videoFile').click()
+  $('#add').onclick = () => $('#subFile').click()
+  $('#videoFile').onchange = $('#subFile').onchange = e => {
+    const files = Array.from(e.target.files)
+    e.target.value = ''
+    choose(files)
+  }
+  window.ondragover = e => {
+    if (!e.dataTransfer.types.includes('Files')) return
+    e.preventDefault()
+    stage.classList.add('drop')
+  }
+  window.ondragleave = e => { if (!e.relatedTarget) stage.classList.remove('drop') }
+  window.ondrop = e => {
+    e.preventDefault()
+    stage.classList.remove('drop')
+    choose(Array.from(e.dataTransfer.files))
+  }
+} else if (!host) $('#open').onclick = join
 $('#subs').onchange = $('#audio').onchange = () => startStream(position())
 $('#play').onclick = video.onclick = () => control('toggle')
 $('#full').onclick = () => document.fullscreenElement ? document.exitFullscreen() : stage.requestFullscreen()
@@ -486,7 +538,8 @@ if (!supported) {
   $('#lead').textContent = 'Этот браузер не поддерживает потоковое видео H.264. Откройте страницу в Chrome или Edge на компьютере.'
 }
 window.addEventListener('pagehide', () => {
-  picker?.abort()
+  videoSource?.socket.close()
+  subSource?.socket.close()
   send('leave')
   current?.abort?.abort()
   peer?.destroy()
